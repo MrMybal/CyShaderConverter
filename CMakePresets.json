@@ -1,0 +1,26 @@
+{
+  "version": 5,
+  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "release",
+      "displayName": "Release, local toolchains",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_INSTALL_PREFIX": "${sourceDir}/build/install"
+      }
+    },
+    {
+      "name": "verify",
+      "inherits": "release",
+      "cacheVariables": {
+        "CYSHADERCONVERTER_BUILD_TESTS": "ON",
+        "CYSHADERCONVERTER_BUILD_BENCHMARKS": "ON"
+      }
+    }
+  ],
+  "buildPresets": [{ "name": "release", "configurePreset": "release" }],
+  "testPresets": [{ "name": "verify", "configurePreset": "verify", "output": { "outputOnFailure": true } }]
+}

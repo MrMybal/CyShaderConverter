@@ -1,0 +1,15 @@
+#version 460
+layout(local_size_x=8,local_size_y=4,local_size_z=1) in;
+struct Particle { vec4 position; vec4 velocity; };
+layout(std430,set=0,binding=0) buffer Particles { Particle values[]; } particles;
+layout(rgba32f,set=0,binding=2) uniform image2D destination;
+layout(std430,set=0,binding=3) buffer Counter { uint value; } counter;
+shared uint counts[32];
+void main() {
+    uint i=gl_GlobalInvocationID.x;
+    counts[gl_LocalInvocationIndex]=i;
+    barrier();
+    atomicAdd(counter.value,1u);
+    particles.values[i].position += particles.values[i].velocity * 0.016;
+    imageStore(destination,ivec2(gl_GlobalInvocationID.xy),particles.values[i].position + vec4(float(counts[gl_LocalInvocationIndex])*0.001));
+}

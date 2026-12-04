@@ -1,0 +1,16 @@
+/build*/
+/.deps/
+/CMakeUserPresets.json
+*.user
+/.CyDocBuild/node_modules/
+/.CyDocBuild/.npm-cache/
+/.CyDocBuild/internal/
+/.CyDocBuild/vendor/*.tgz
+/docs/ComplianceAudit.md
+/docs/Validation.md
+/.codex/
+/.agents/
+/.env
+/.env.*
+*.log
+*.tmp
