@@ -10,7 +10,7 @@
     </td>
     <td width="300" align="right" valign="top">
       <p><sub>Library license</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
-      <p><sub>Version</sub><br><a href="VERSION.md"><strong>1.1.0</strong></a><br><strong>Source distribution</strong></p>
+      <p><sub>Version</sub><br><a href="VERSION.md"><strong>1.2.0</strong></a><br><strong>Source distribution</strong></p>
       <p><sub>Build from source<br>Windows x64 · Linux x64</sub></p>
     </td>
   </tr>
@@ -21,7 +21,7 @@
 
 A standalone C++20 library for shader conversion, validation, optimization and reflection. Integrate it into a renderer, editor or build pipeline, or use `cyshaderconv` and the versioned C ABI.
 
-> **Source distribution · 1.1.0**
+> **Source distribution · 1.2.0**
 >
 > Build with local shader SDKs. No prebuilt binary release or stability classification is assigned here. Read the [version notes and compatibility limits](VERSION.md).
 

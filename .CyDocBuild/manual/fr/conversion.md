@@ -5,14 +5,14 @@ description: Choisir langage, stage, profil cible et options de vérification.
 section: Guides
 parent: overview
 order: 30
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Langages et stages {#languages}
 
 `ConvertOptions::sourceLanguage` accepte `Auto`, `Glsl`, `Hlsl`, `Slang` et le binaire `Spirv`. Indiquez explicitement `targetLanguage`. Les trois langages sources peuvent cibler les deux autres, eux-mêmes ou SPIR-V, selon les capacités des backends et du profil.
 
-Renseignez `sourceName` pour les includes et les diagnostics. `entryPoint` vaut `main` par défaut. L’inférence du stage utilise les noms et attributs du source ; indiquez `stage` en cas d’ambiguïté. Un SPIR-V binaire se fournit comme une vue d’octets de taille multiple de quatre ; sélectionnez une entrée non ambiguë.
+Renseignez `sourceName` pour les includes et les diagnostics. `entryPoint` vaut `main` par défaut. L’inférence du stage utilise l’extension du fichier (sans tenir compte de la casse), les attributs `[shader("...")]` y compris l’alias `pixel`, et des marqueurs du source comme les intrinsèques mesh/task ; indiquez `stage` en cas d’ambiguïté. La détection du langage utilise l’extension, le nombre magique SPIR-V, une directive `#version` (GLSL) ou des déclarations propres à Slang comme `import`/`module` ; tout le reste est traité comme HLSL. Le GLSL legacy (`attribute`, `varying`, `gl_FragColor`) et le GLSL ES sont relevés en GLSL desktop 450. Un SPIR-V binaire se fournit comme une vue d’octets de taille multiple de quatre ; sélectionnez une entrée non ambiguë.
 
 ## Profils cibles {#profiles}
 

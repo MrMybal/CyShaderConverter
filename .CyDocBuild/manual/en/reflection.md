@@ -5,7 +5,7 @@ description: Build descriptor layouts and inspect buffers, images and stage inte
 section: Reference
 parent: conversion
 order: 40
-revision: 1
+revision: 2
 ---
 
 ## Reflect the selected interface {#interface}
@@ -30,10 +30,12 @@ if (reflected.success) {
 }
 ```
 
+`ToJson` writes numeric enums for compatibility plus the self-describing `kindName` (resources) and `matrixLayoutName` (members) fields.
+
 `InterfaceEquivalent` ignores debug names and physical builtin representation while comparing the unified active interface, including image metadata, IO decorations, execution modes and buffer layouts. A precise scalar-storage/byte-address compatibility case is normalized for HLSL lowering. This is a layout/interface comparison, not a proof of computed values or side effects.
 
 ## Build your application layout {#mapping}
 
-Use the returned bindings after a sampler-policy change. With output verification enabled, OpenGL reflection describes the remapped target interface: sets are flattened and push constants become representable uniforms/blocks. That interface can differ from the original Vulkan layout. With verification disabled, reflection remains the source canonical interface and does not certify the text's remapping.
+Use the returned bindings after a sampler-policy change. OpenGL reflection describes the remapped target interface, with or without output verification: sets are flattened and push constants become representable uniforms/blocks. That interface can differ from the original Vulkan layout. If the emitted text cannot be recompiled while verification is disabled, a warning reports that the reflection keeps the canonical Vulkan bindings.
 
 HLSL SM5.0 physical D3D registers can differ from the canonical Vulkan attributes. This API reflects SPIR-V; it does not reflect DXIL/DXBC register allocations.

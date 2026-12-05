@@ -5,7 +5,7 @@ description: Run single-file or directory conversions, reflection and disassembl
 section: Guides
 parent: overview
 order: 70
-revision: 1
+revision: 2
 ---
 
 ## First commands {#commands}
@@ -20,7 +20,7 @@ cyshaderconv --version
 cyshaderconv --help
 ```
 
-A directory input requires an output directory. Relative input paths are retained with a target extension appended. Only supported shader extensions are processed, including vertex/fragment/compute/geometry, tessellation, Mesh/Task, GLSL ray-tracing extensions, `.glsl`, `.hlsl`, `.slang` and `.spv`.
+A directory input requires an output directory. Relative input paths are retained with a target extension appended. Only supported shader extensions are processed, case-insensitively: vertex/fragment/compute/geometry, tessellation, Mesh/Task, GLSL ray-tracing extensions, `.glsl`, `.hlsl`, `.fx`, `.slang` and `.spv`. Header files (`.hlsli`, `.fxh`) are only consumed through includes.
 
 ## Select a profile {#profiles}
 
@@ -36,11 +36,11 @@ A directory input requires an output directory. Relative input paths are retaine
 | `--matrix` | auto, row, column |
 | `--samplers` | auto, combined, separate |
 
-Use `--stage vertex|fragment|compute|geometry` for the common stages; tessellation (`hull`/`domain`), `mesh`, `task`, ray stages and `auto` are also accepted. `--entry NAME` selects the entry. `-I PATH` adds an include directory and `-D NAME[=VALUE]` defines a macro. Both take a separate argument.
+Use `--stage vertex|fragment|compute|geometry` for the common stages; tessellation (`hull`/`domain`), `mesh`, `task`/`amplification`, ray stages (`raygen`, `intersection`, `anyhit`, `closesthit`, `miss`, `callable`) and `auto` are also accepted, as are `pixel`, the GLSL extension names (`vert`, `frag`, `rgen`, `rchit`…) and the short HLSL names (`vs`, `ps`, `cs`, `gs`, `hs`, `ds`, `ms`, `as`). `--entry NAME` selects the entry. `-I PATH` adds an include directory and `-D NAME[=VALUE]` defines a macro. Both take a separate argument. `--confine-includes` restricts file-system includes to the include directories and the source directory.
 
 ## Output and diagnostics {#output}
 
-Verification is enabled by default; `--no-verify` removes generated-source checks. `--invert-y` and `--half-z` apply vertex transforms. `--cache PATH` enables disk caching.
+Verification is enabled by default; `--no-verify` removes generated-source checks. `--invert-y` and `--half-z` apply vertex transforms. `--cache PATH` enables disk caching and `--cache-limit MIB` bounds its size (512 MiB by default, 0 for unlimited). `--jobs N` accepts 0 (automatic) to 1024.
 
 `--reflect-json PATH` writes reflection and `--disasm PATH` writes disassembly. For a directory conversion, these enable sidecar files next to each output. Text can go to stdout; binary SPIR-V requires `-o`.
 

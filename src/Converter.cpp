@@ -16,6 +16,7 @@
 namespace CyShaderConverter {
 namespace {
 std::atomic<std::uint64_t> nextId{1};
+thread_local bool insidePoolWorker = false;
 bool checkHlslProfile(const ConvertOptions& o, std::vector<Diagnostic>& diagnostics) {
     if (o.targetLanguage != ShaderLanguage::Hlsl)
         return true;
@@ -71,7 +72,9 @@ class WorkerPool {
                             next = std::move(queue_.front());
                             queue_.pop_front();
                         }
+                        insidePoolWorker = true;
                         next();
+                        insidePoolWorker = false;
                     }
                 });
             queue_.push_back(std::move(task));
@@ -156,11 +159,11 @@ ShaderConverter& ShaderConverter::operator=(ShaderConverter&&) noexcept = defaul
 BackendAvailability ShaderConverter::Backends() noexcept {
     return {CYSC_HAS_SLANG != 0, CYSC_HAS_GLSLANG != 0, CYSC_HAS_CROSS != 0, CYSC_HAS_TOOLS != 0};
 }
-ShaderLanguage ShaderConverter::DetectLanguage(std::string_view source, std::string_view filename) {
-    auto ext = std::filesystem::path(filename).extension().string();
+ShaderLanguage ShaderConverter::LanguageFromExtension(std::string_view filename) {
+    auto ext = detail::LowerExtension(filename);
     if (ext == ".slang")
         return ShaderLanguage::Slang;
-    if (ext == ".hlsl" || ext == ".fx")
+    if (ext == ".hlsl" || ext == ".hlsli" || ext == ".fx" || ext == ".fxh")
         return ShaderLanguage::Hlsl;
     if (ext == ".spv")
         return ShaderLanguage::Spirv;
@@ -168,6 +171,11 @@ ShaderLanguage ShaderConverter::DetectLanguage(std::string_view source, std::str
         ext == ".tesc" || ext == ".tese" || ext == ".mesh" || ext == ".task" || ext == ".rgen" ||
         ext == ".rint" || ext == ".rahit" || ext == ".rchit" || ext == ".rmiss" || ext == ".rcall")
         return ShaderLanguage::Glsl;
+    return ShaderLanguage::Auto;
+}
+ShaderLanguage ShaderConverter::DetectLanguage(std::string_view source, std::string_view filename) {
+    if (auto byExtension = LanguageFromExtension(filename); byExtension != ShaderLanguage::Auto)
+        return byExtension;
     if (source.size() >= 4) {
         std::uint32_t magic = 0;
         std::memcpy(&magic, source.data(), 4);
@@ -175,11 +183,14 @@ ShaderLanguage ShaderConverter::DetectLanguage(std::string_view source, std::str
             return ShaderLanguage::Spirv;
     }
     auto ts = detail::Tokens(source);
-    for (const auto& t : ts) {
-        auto text = t.Text(source);
-        if (text == "version")
+    for (std::size_t i = 0; i < ts.size(); ++i) {
+        auto text = ts[i].Text(source);
+        // Only a preprocessor directive identifies GLSL; `version` alone is a valid HLSL identifier.
+        if (text == "#" && i + 1 < ts.size() && ts[i + 1].Text(source) == "version")
             return ShaderLanguage::Glsl;
-        if (text == "shader" || text == "import")
+        // `[shader("...")]` is valid HLSL (DXR, SM6.x); only Slang-specific declarations select Slang.
+        if (text == "import" || text == "module" || text == "implementing" || text == "__include" ||
+            text == "associatedtype" || text == "__generic")
             return ShaderLanguage::Slang;
     }
     return ShaderLanguage::Hlsl;
@@ -212,6 +223,7 @@ ConvertResult ShaderConverter::Convert(std::string_view source, const ConvertOpt
             throw std::runtime_error("Empty source or maxSourceBytes exceeded");
         if (o.entryPoint.empty() || o.entryPoint.find('\0') != std::string::npos)
             throw std::runtime_error("Invalid entry point");
+        detail::ValidateDefines(o);
         if (o.targetLanguage == ShaderLanguage::Auto)
             throw std::runtime_error("Explicit target language required");
         if (o.sourceLanguage == ShaderLanguage::Auto)
@@ -222,8 +234,9 @@ ConvertResult ShaderConverter::Convert(std::string_view source, const ConvertOpt
             o.stage = detail::ResolveStage(source, o);
         if (o.sourceLanguage != ShaderLanguage::Spirv && o.stage == ShaderStage::Auto)
             throw std::runtime_error("Stage could not be inferred; specify stage explicitly");
-        std::string manifestKey = std::to_string(detail::XXH64(detail::CanonicalKey(source, o, {}))) + ":" +
-                                  std::to_string(detail::XXH64(detail::CanonicalKey(source, o, {}), 42));
+        const auto unresolvedKey = detail::CanonicalKey(source, o, {});
+        std::string manifestKey = std::to_string(detail::XXH64(unresolvedKey)) + ":" +
+                                  std::to_string(detail::XXH64(unresolvedKey, 42));
         std::vector<detail::IncludeRequest> dependencies;
         bool known = false;
         {
@@ -278,7 +291,6 @@ ConvertResult ShaderConverter::Convert(std::string_view source, const ConvertOpt
             if (o.stage != ShaderStage::Vertex)
                 throw std::runtime_error("Coordinate transforms require a vertex shader");
             ConvertOptions vertex = o;
-            vertex.entryPoint = o.entryPoint;
             vertex.glslTarget = GlslFlavor::Vulkan460;
             vertex.invertY = false;
             vertex.halfZ = false;
@@ -388,8 +400,12 @@ ConvertResult ShaderConverter::Convert(std::string_view source, const ConvertOpt
                 }
             }
             if (!native && o.targetLanguage == ShaderLanguage::Slang) {
-                if (o.sourceLanguage == ShaderLanguage::Hlsl && o.slangMode != SlangEmissionMode::Idiomatic &&
-                    !o.invertY && !o.halfZ)
+                // Source modernization keeps the original text, so it cannot carry IR-level
+                // transforms (coordinates, sampler policy); those go through SPIRV-Cross.
+                const bool modernize = o.sourceLanguage == ShaderLanguage::Hlsl &&
+                                       o.slangMode != SlangEmissionMode::Idiomatic && !o.invertY &&
+                                       !o.halfZ && o.samplerPolicy == SamplerPolicy::Auto;
+                if (modernize)
                     r.targetSource = detail::ModernizeHlsl(source, o);
                 else {
                     std::string hlsl;
@@ -398,9 +414,7 @@ ConvertResult ShaderConverter::Convert(std::string_view source, const ConvertOpt
                     r.targetSource = detail::SynthesizeSlang(hlsl, o, r.reflection);
                 }
                 r.stats.emissionBackend =
-                    o.sourceLanguage == ShaderLanguage::Hlsl && o.slangMode != SlangEmissionMode::Idiomatic
-                        ? EmissionBackend::SourceModernizer
-                        : EmissionBackend::SpirvCross;
+                    modernize ? EmissionBackend::SourceModernizer : EmissionBackend::SpirvCross;
             } else if (!native &&
                        !detail::CrossCompile(r.spirv, o, o.targetLanguage, r.targetSource, r.diagnostics))
                 return finish();
@@ -430,6 +444,16 @@ ConvertResult ShaderConverter::Convert(std::string_view source, const ConvertOpt
                                   "verify", o);
                     return finish();
                 }
+            } else if (!o.verifyOutput && o.targetLanguage == ShaderLanguage::Glsl &&
+                       o.glslTarget >= GlslFlavor::OpenGL460) {
+                // OpenGL emission flattens descriptor sets. Without verification, reflection and SPIR-V
+                // must still describe the emitted layout: recompile the generated text for that only.
+                std::vector<Diagnostic> layout;
+                if (!verifyText(r.targetSource, layout, false))
+                    r.diagnostics.push_back({DiagnosticSeverity::Warning,
+                                             "OpenGL layout could not be recomputed without verification; "
+                                             "reflection describes the canonical Vulkan bindings",
+                                             o.sourceName, 0, 0, "opengl-layout"});
             }
         }
         if (!o.preserveDebugNames) {
@@ -469,6 +493,21 @@ std::vector<ConvertResult> ShaderConverter::ConvertBatch(std::span<const BatchIt
     std::atomic<std::size_t> next{0};
     std::vector<std::future<void>> pending;
     pending.reserve(count);
+    // A batch started from a pool worker (e.g. by an include resolver) must neither wait on tasks
+    // queued behind itself nor re-enter the compilers (glslang is not reentrant on one thread):
+    // it runs on dedicated threads.
+    if (insidePoolWorker && impl_) {
+        {
+            std::vector<std::jthread> threads;
+            for (std::size_t n = 0; n < count; ++n)
+                threads.emplace_back([&]() {
+                    insidePoolWorker = true;
+                    for (auto i = next.fetch_add(1); i < items.size(); i = next.fetch_add(1))
+                        results[i] = Convert(items[i].source, items[i].options);
+                });
+        }
+        return results;
+    }
     if (count == 1 || !impl_) {
         for (std::size_t i = 0; i < items.size(); ++i)
             results[i] = Convert(items[i].source, items[i].options);

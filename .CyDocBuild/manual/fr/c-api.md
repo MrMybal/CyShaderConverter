@@ -6,12 +6,12 @@ section: Référence
 parent: overview
 order: 80
 kind: api
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Propriété et initialisation {#ownership}
 
-Incluez `CyShaderConverter/CApi.h`. Initialisez options et configuration avec `cysc_options_init` et `cysc_config_init` ; ne recréez pas manuellement les valeurs par défaut. `struct_size` et `abi_version` sont contrôlés. L’ABI C opaque actuelle est en version 1.
+Incluez `CyShaderConverter/CApi.h`. Initialisez options et configuration avec `cysc_options_init` et `cysc_config_init` ; ne recréez pas manuellement les valeurs par défaut. `struct_size` et `abi_version` sont contrôlés. L’ABI C opaque actuelle est en version 1. Depuis la 1.2, `cysc_config` se termine par `disk_cache_bytes`, `max_source_bytes`, `max_include_depth` et `confine_includes` ; un appelant compilé avec la 1.1 transmet un `struct_size` plus petit et conserve leurs valeurs par défaut.
 
 `cysc_create` retourne un handle de converter et `cysc_convert` un handle propriétaire de résultat. Une erreur de shader retourne normalement un résultat non nul dont le succès vaut false. Un handle nul indique une erreur d’argument, d’ABI ou d’allocation : consultez `cysc_last_error()`, chaîne propre au thread et bornée à 2047 octets.
 
@@ -55,11 +55,16 @@ int main(void) {
 | `cysc_result_reflection_json` | JSON de réflexion emprunté |
 | `cysc_result_disassembly` | Désassemblage emprunté |
 | `cysc_result_diagnostic_count`, `cysc_result_diagnostic` | Énumération des diagnostics structurés |
-| `cysc_result_duration_us`, `cysc_result_cache_hit` | Statistiques de conversion |
+| `cysc_result_duration_us`, `cysc_result_cache_hit`, `cysc_result_disk_cache_hit` | Statistiques de conversion |
+| `cysc_result_emission_backend` | Backend ayant émis le texte (`CYSC_EMISSION_*`) |
 
 Les pointeurs empruntés restent valides jusqu’à `cysc_result_free`. Ne libérez pas les chaînes avec un autre allocateur. Un résultat peut survivre au converter. Appelez `cysc_result_free` et `cysc_destroy` exactement une fois par handle possédé.
 
-`cysc_backend_mask()` utilise Slang=1, glslang=2, SPIRV-Cross=4 et SPIRV-Tools=8. Les options numériques de profils suivent l’ordre des enums C++ dans `Types.h`.
+`cysc_backend_mask()` utilise Slang=1, glslang=2, SPIRV-Cross=4 et SPIRV-Tools=8. `cysc_version()` retourne la version de la bibliothèque. Les options numériques de profils suivent l’ordre des enums C++ dans `Types.h`.
+
+## Conversion par lot {#batch}
+
+`cysc_convert_batch(converter, items, count, max_threads, results)` convertit un tableau de `cysc_batch_item` (source, longueur en octets, options ou NULL pour les valeurs par défaut) et range un résultat propriétaire par élément, dans l’ordre d’entrée. Elle retourne 1 en cas de succès. Sur un argument invalide, elle retourne 0, met NULL dans chaque case et renseigne `cysc_last_error()`. Libérez chaque résultat avec `cysc_result_free`.
 
 ## Includes et lien {#integration}
 

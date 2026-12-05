@@ -33,6 +33,8 @@ class ShaderConverter {
                                                 const ConvertOptions& options = {}) const;
     CYSHADERCONVERTER_API static ShaderLanguage DetectLanguage(std::string_view source,
                                                                std::string_view filename = {});
+    // Language implied by a file extension (case-insensitive), or Auto for an unknown extension.
+    CYSHADERCONVERTER_API static ShaderLanguage LanguageFromExtension(std::string_view filename);
     CYSHADERCONVERTER_API static BackendAvailability Backends() noexcept;
     CYSHADERCONVERTER_API void ClearCache();
     CYSHADERCONVERTER_API CacheStats GetCacheStats() const;

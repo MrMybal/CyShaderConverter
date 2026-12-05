@@ -47,6 +47,8 @@ void ParseDiagnostics(std::string_view, std::string_view tag, const ConvertOptio
 void Error(std::vector<Diagnostic>&, std::string, std::string_view tag, const ConvertOptions&);
 bool HasErrors(const std::vector<Diagnostic>&);
 ShaderStage ResolveStage(std::string_view, const ConvertOptions&);
+std::string LowerExtension(std::string_view filename);
+void ValidateDefines(const ConvertOptions&);
 std::string_view StageName(ShaderStage);
 bool CompileGlslang(std::string_view, const ConvertOptions&, const SourceBundle&, Words&,
                     std::vector<Diagnostic>&, bool validateOpenGl = false, bool relaxedVulkan = false);

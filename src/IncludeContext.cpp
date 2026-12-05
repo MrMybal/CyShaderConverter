@@ -11,6 +11,20 @@ namespace {
 std::string normalize(std::string_view path) {
     return std::filesystem::path(path).lexically_normal().generic_string();
 }
+std::filesystem::path canonicalDirectory(const std::filesystem::path& path) {
+    std::error_code ec;
+    auto absolute = std::filesystem::absolute(path.empty() ? std::filesystem::path(".") : path, ec);
+    if (ec)
+        return {};
+    auto canonical = std::filesystem::weakly_canonical(absolute, ec);
+    return ec ? absolute.lexically_normal() : canonical;
+}
+bool within(const std::filesystem::path& file, const std::filesystem::path& root) {
+    if (root.empty())
+        return false;
+    auto relative = file.lexically_relative(root);
+    return !relative.empty() && !relative.is_absolute() && *relative.begin() != "..";
+}
 std::string requestKey(std::string_view name, std::string_view parent, bool system) {
     return std::to_string(parent.size()) + ":" + std::string(parent) + (system ? "<" : "\"") +
            std::string(name);
@@ -23,7 +37,9 @@ struct IncludeContext::Impl {
     struct Value {
         IncludeRequest request;
         std::optional<IncludeResult> result;
+        bool denied = false;
     };
+    std::vector<std::filesystem::path> allowedRoots;
     std::unordered_map<std::string, Value> values;
     std::unordered_map<std::string, IncludeRequest> hints;
     std::unordered_map<std::string, std::uint32_t> depths;
@@ -33,6 +49,11 @@ struct IncludeContext::Impl {
     std::string failure;
     Impl(std::string_view source, const ConvertOptions& o, const ConverterConfig& c)
         : options(o), config(c), fs(o.includePaths), bytes(source.size()) {
+        if (c.confineIncludes && !o.includeResolver) {
+            for (const auto& path : o.includePaths)
+                allowedRoots.push_back(canonicalDirectory(path));
+            allowedRoots.push_back(canonicalDirectory(std::filesystem::path(o.sourceName).parent_path()));
+        }
         roots.insert(normalize(o.sourceName));
         depths[normalize(o.sourceName)] = 0;
         auto tokens = Tokens(source);
@@ -49,9 +70,17 @@ struct IncludeContext::Impl {
         auto file = options.includeResolver
                         ? options.includeResolver->Resolve(request.requested, request.parent, request.system)
                         : fs.Resolve(request.requested, request.parent, request.system);
+        bool denied = false;
+        if (file && !options.includeResolver && config.confineIncludes) {
+            const std::filesystem::path resolved(file->canonicalName);
+            denied = std::none_of(allowedRoots.begin(), allowedRoots.end(),
+                                  [&](const auto& root) { return within(resolved, root); });
+            if (denied)
+                file.reset();
+        }
         if (file)
             file->canonicalName = normalize(file->canonicalName);
-        return values.emplace(std::move(key), Value{request, std::move(file)}).first->second;
+        return values.emplace(std::move(key), Value{request, std::move(file), denied}).first->second;
     }
 };
 IncludeContext::IncludeContext(std::string_view source, const ConvertOptions& o, const ConverterConfig& c,
@@ -73,6 +102,10 @@ std::optional<IncludeResult> IncludeContext::Resolve(std::string_view name, std:
     IncludeRequest request{std::string(name), realParent, system, depth};
     auto& value = impl_->lookup(request);
     impl_->observed.insert(requestKey(name, realParent, system));
+    if (value.denied) {
+        impl_->failure = "Include outside the confined include directories: " + std::string(name);
+        throw std::runtime_error(impl_->failure);
+    }
     if (!value.result)
         return {};
     if (depth > impl_->config.maxIncludeDepth) {

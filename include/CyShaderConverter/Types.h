@@ -82,8 +82,13 @@ struct ConverterConfig {
     std::size_t memoryCacheEntries = 1024;
     std::size_t memoryCacheBytes = 64 * 1024 * 1024;
     std::string diskCachePath;
+    // Approximate size cap of the disk cache directory; the oldest entries are removed first. 0 = unlimited.
+    std::size_t diskCacheBytes = 512 * 1024 * 1024;
     std::size_t maxSourceBytes = 16 * 1024 * 1024;
     std::uint32_t maxIncludeDepth = 64;
+    // When true, the built-in file system resolver only serves files located under the include
+    // paths or the directory of ConvertOptions::sourceName. Custom resolvers are not affected.
+    bool confineIncludes = false;
 };
 struct CacheStats {
     std::uint64_t hits = 0, misses = 0, entries = 0, bytes = 0;

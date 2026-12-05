@@ -1,5 +1,6 @@
 #include <CyShaderConverter/Converter.h>
 #include <CyShaderConverter/Version.h>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -26,30 +27,51 @@ ShaderStage stage(const std::string& n) {
     static const std::unordered_map<std::string, ShaderStage> stages = {
         {"vertex", ShaderStage::Vertex},
         {"vert", ShaderStage::Vertex},
+        {"vs", ShaderStage::Vertex},
         {"fragment", ShaderStage::Fragment},
         {"frag", ShaderStage::Fragment},
+        {"pixel", ShaderStage::Fragment},
+        {"ps", ShaderStage::Fragment},
         {"compute", ShaderStage::Compute},
         {"comp", ShaderStage::Compute},
+        {"cs", ShaderStage::Compute},
         {"geometry", ShaderStage::Geometry},
         {"geom", ShaderStage::Geometry},
+        {"gs", ShaderStage::Geometry},
         {"hull", ShaderStage::TessControl},
-        {"domain", ShaderStage::TessEvaluation},
         {"tesc", ShaderStage::TessControl},
+        {"hs", ShaderStage::TessControl},
+        {"domain", ShaderStage::TessEvaluation},
         {"tese", ShaderStage::TessEvaluation},
+        {"ds", ShaderStage::TessEvaluation},
         {"mesh", ShaderStage::Mesh},
+        {"ms", ShaderStage::Mesh},
         {"task", ShaderStage::Task},
         {"amplification", ShaderStage::Task},
+        {"as", ShaderStage::Task},
         {"raygen", ShaderStage::RayGen},
-        {"miss", ShaderStage::Miss},
-        {"closesthit", ShaderStage::ClosestHit},
+        {"raygeneration", ShaderStage::RayGen},
+        {"rgen", ShaderStage::RayGen},
         {"intersection", ShaderStage::Intersection},
+        {"rint", ShaderStage::Intersection},
         {"anyhit", ShaderStage::AnyHit},
+        {"rahit", ShaderStage::AnyHit},
+        {"closesthit", ShaderStage::ClosestHit},
+        {"rchit", ShaderStage::ClosestHit},
+        {"miss", ShaderStage::Miss},
+        {"rmiss", ShaderStage::Miss},
         {"callable", ShaderStage::Callable},
+        {"rcall", ShaderStage::Callable},
         {"auto", ShaderStage::Auto}};
     auto i = stages.find(n);
     if (i == stages.end())
         throw std::runtime_error("Unknown stage: " + n);
     return i->second;
+}
+std::uint64_t number(const std::string& option, const std::string& text) {
+    if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos)
+        throw std::runtime_error("Invalid value for " + option + ": " + text);
+    return std::stoull(text);
 }
 std::string read(const std::filesystem::path& p) {
     std::ifstream f(p, std::ios::binary);
@@ -80,17 +102,24 @@ int main(int argc, char** argv) {
                 return std::string(argv[++i]);
             };
             if (a == "--help" || a == "-h") {
-                std::cout << "cyshaderconv [input file|directory] --from auto|glsl|hlsl|slang|spirv --to "
-                             "glsl|hlsl|slang|spirv\n"
-                             "  -o PATH --stage vertex|fragment|compute|geometry --entry NAME\n"
-                             "  --glsl vulkan460|vulkan450|opengl460|opengl450|opengl330\n"
-                             "  --hlsl sm5.0|sm6.0|sm6.2|sm6.6 --vulkan 1.2|1.3|1.4\n"
-                             "  --slang-mode idiomatic|preserve|compat --opt none|size|performance\n"
-                             "  --matrix auto|row|column --samplers auto|combined|separate\n"
-                             "  -I PATH -D NAME[=VALUE] --verify --no-verify --invert-y --half-z\n"
-                             "  --reflect-json PATH --disasm PATH --cache PATH --jobs N --version\n"
-                             "  Offline manual: Documentation/Documentation.html (source tree),\n"
-                             "    share/CyShaderConverter/Documentation/Documentation.html (installed).\n";
+                std::cout
+                    << "cyshaderconv [input file|directory] --from auto|glsl|hlsl|slang|spirv --to "
+                       "glsl|hlsl|slang|spirv\n"
+                       "  -o PATH --entry NAME\n"
+                       "  --stage auto|vertex|fragment|pixel|compute|geometry|hull|domain|mesh|task|\n"
+                       "          raygen|intersection|anyhit|closesthit|miss|callable\n"
+                       "          (also vert/frag/comp/geom/tesc/tese/rgen/rint/rahit/rchit/rmiss/rcall,\n"
+                       "           vs/ps/cs/gs/hs/ds/ms/as)\n"
+                       "  --glsl vulkan460|vulkan450|opengl460|opengl450|opengl330\n"
+                       "  --hlsl sm5.0|sm6.0|sm6.2|sm6.6 --vulkan 1.2|1.3|1.4\n"
+                       "  --slang-mode idiomatic|preserve|compat --opt none|size|performance\n"
+                       "  --matrix auto|row|column --samplers auto|combined|separate\n"
+                       "  -I PATH -D NAME[=VALUE] --confine-includes\n"
+                       "  --verify --no-verify --invert-y --half-z\n"
+                       "  --reflect-json PATH --disasm PATH --cache PATH --cache-limit MIB --jobs N "
+                       "--version\n"
+                       "  Offline manual: Documentation/Documentation.html (source tree),\n"
+                       "    share/CyShaderConverter/Documentation/Documentation.html (installed).\n";
                 return 0;
             }
             if (a == "--version") {
@@ -117,9 +146,16 @@ int main(int argc, char** argv) {
                 o.emitSpirvDisassembly = true;
             } else if (a == "--cache")
                 config.diskCachePath = value();
-            else if (a == "--jobs")
-                jobs = static_cast<std::uint32_t>(std::stoul(value()));
-            else if (a == "--verify")
+            else if (a == "--cache-limit")
+                config.diskCacheBytes = static_cast<std::size_t>(number(a, value()) * 1024 * 1024);
+            else if (a == "--confine-includes")
+                config.confineIncludes = true;
+            else if (a == "--jobs") {
+                auto n = number(a, value());
+                if (n > 1024)
+                    throw std::runtime_error("--jobs must be at most 1024");
+                jobs = static_cast<std::uint32_t>(n);
+            } else if (a == "--verify")
                 o.verifyOutput = true;
             else if (a == "--no-verify")
                 o.verifyOutput = false;
@@ -223,13 +259,13 @@ int main(int argc, char** argv) {
             if (output.empty())
                 throw std::runtime_error("Directory conversion requires -o directory");
             for (const auto& e : std::filesystem::recursive_directory_iterator(input))
-                if (e.is_regular_file()) {
+                if (e.is_regular_file() && ShaderConverter::LanguageFromExtension(
+                                               e.path().generic_string()) != ShaderLanguage::Auto) {
+                    // Headers are consumed through includes, never converted on their own.
                     auto ext = e.path().extension().string();
-                    if (ext == ".slang" || ext == ".hlsl" || ext == ".glsl" || ext == ".vert" ||
-                        ext == ".frag" || ext == ".comp" || ext == ".geom" || ext == ".tesc" ||
-                        ext == ".tese" || ext == ".mesh" || ext == ".task" || ext == ".rgen" ||
-                        ext == ".rint" || ext == ".rahit" || ext == ".rchit" || ext == ".rmiss" ||
-                        ext == ".rcall" || ext == ".spv")
+                    for (auto& c : ext)
+                        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                    if (ext != ".hlsli" && ext != ".fxh")
                         paths.push_back(e.path());
                 }
         } else

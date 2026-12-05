@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -160,9 +161,32 @@ std::string hex(std::uint64_t h) {
     s << std::hex << std::setw(16) << std::setfill('0') << h;
     return s.str();
 }
+// Cheap structural estimate of the heap held by a result; no serialization on the hot path.
+std::size_t typeSize(const TypeDescription& t) {
+    return sizeof(t) + t.scalarType.size() + t.arrayDimensions.size() * sizeof(std::uint32_t);
+}
+std::size_t membersSize(const std::vector<BufferMember>& members) {
+    std::size_t size = 0;
+    for (const auto& m : members)
+        size += sizeof(m) + m.name.size() + typeSize(m.type) + membersSize(m.members);
+    return size;
+}
 std::size_t resultSize(const ConvertResult& r) {
-    return sizeof(r) + r.targetSource.size() + r.spirv.size() * 4 + r.spirvDisassembly.size() +
-           r.reflection.ToJson().size();
+    std::size_t size = sizeof(r) + r.targetSource.size() + r.spirv.size() * 4 + r.spirvDisassembly.size();
+    for (const auto& b : r.reflection.resources)
+        size += sizeof(b) + b.name.size() + b.instanceName.size() + b.imageDimension.size() +
+                typeSize(b.type) + typeSize(b.sampledType) + membersSize(b.members);
+    for (const auto* list : {&r.reflection.inputs, &r.reflection.outputs})
+        for (const auto& v : *list)
+            size += sizeof(v) + v.name.size() + v.semantic.size() + typeSize(v.type);
+    for (const auto& e : r.reflection.entryPoints) {
+        size += sizeof(e) + e.name.size();
+        for (const auto& mode : e.executionModes)
+            size += sizeof(mode) + mode.operands.size() * sizeof(std::uint32_t);
+    }
+    for (const auto& d : r.diagnostics)
+        size += sizeof(d) + d.message.size() + d.file.size() + d.stageTag.size();
+    return size;
 }
 void writeString(std::ostream& f, std::string_view s) {
     auto n = static_cast<std::uint64_t>(s.size());
@@ -258,7 +282,85 @@ struct HashCache::Impl {
     std::array<Shard, 16> shards;
     ConverterConfig config;
     std::size_t shardCount;
-    std::atomic<std::uint64_t> hits{0}, misses{0};
+    std::atomic<std::uint64_t> hits{0}, misses{0}, diskWrites{0};
+    std::mutex trimMutex;
+    void memoryPut(const std::string& k, const ConvertResult& r) {
+        auto size = resultSize(r) + k.size();
+        const auto index = XXH64(k) % shardCount;
+        auto& sh = shards[index];
+        std::unique_lock lock(sh.mutex);
+        const auto maxEntries = config.memoryCacheEntries / shardCount +
+                                (index < config.memoryCacheEntries % shardCount ? 1 : 0),
+                   maxBytes = config.memoryCacheBytes / shardCount +
+                              (index < config.memoryCacheBytes % shardCount ? 1 : 0);
+        if (!maxEntries || size > maxBytes || sh.map.contains(k))
+            return;
+        sh.lru.push_front({k, r, size});
+        sh.map.emplace(k, sh.lru.begin());
+        sh.bytes += size;
+        while (sh.map.size() > maxEntries || sh.bytes > maxBytes) {
+            auto& b = sh.lru.back();
+            sh.bytes -= b.size;
+            sh.map.erase(b.key);
+            sh.lru.pop_back();
+        }
+    }
+    // Keep the disk cache under diskCacheBytes, removing the least recently used entries first.
+    // Hits refresh their file time, so the write time approximates recency.
+    void trimDisk() {
+        if (!config.diskCacheBytes)
+            return;
+        std::unique_lock lock(trimMutex, std::try_to_lock);
+        if (!lock.owns_lock())
+            return;
+        struct Entry {
+            std::filesystem::path path;
+            std::filesystem::file_time_type time;
+            std::uintmax_t size;
+        };
+        std::vector<Entry> entries;
+        std::uintmax_t total = 0;
+        std::error_code ec;
+        const auto now = std::filesystem::file_time_type::clock::now();
+        for (std::filesystem::directory_iterator i(config.diskCachePath, ec), end; !ec && i != end;
+             i.increment(ec)) {
+            std::error_code entryError;
+            if (!i->is_regular_file(entryError))
+                continue;
+            const auto& path = i->path();
+            const auto ext = path.extension();
+            const auto time = i->last_write_time(entryError);
+            const auto size = i->file_size(entryError);
+            if (entryError)
+                continue;
+            // Temporary files abandoned by a crashed writer.
+            if (ext == ".tmp") {
+                if (now - time > std::chrono::hours(1))
+                    std::filesystem::remove(path, entryError);
+                continue;
+            }
+            if (ext != ".cysc" && ext != ".includes")
+                continue;
+            entries.push_back({path, time, size});
+            total += size;
+        }
+        if (total <= config.diskCacheBytes)
+            return;
+        std::sort(entries.begin(), entries.end(),
+                  [](const auto& a, const auto& b) { return a.time < b.time; });
+        const auto target = config.diskCacheBytes - config.diskCacheBytes / 10;
+        for (const auto& entry : entries) {
+            if (total <= target)
+                break;
+            std::error_code removeError;
+            if (std::filesystem::remove(entry.path, removeError))
+                total -= entry.size;
+        }
+    }
+    void afterDiskWrite() {
+        if (diskWrites++ % 32 == 0)
+            trimDisk();
+    }
     explicit Impl(const ConverterConfig& c)
         : config(c), shardCount(c.memoryCacheEntries ? std::min<std::size_t>(16, c.memoryCacheEntries) : 16) {
     }
@@ -293,8 +395,9 @@ struct HashCache::Impl {
         if (!metadata.okay || HasErrors(r.diagnostics))
             return false;
         r.success = true;
-        r.stats.diskCacheHit = true;
         r.stats.spirvBytes = r.spirv.size() * 4;
+        std::error_code ec;
+        std::filesystem::last_write_time(diskPath(k), std::filesystem::file_time_type::clock::now(), ec);
         return true;
     }
     void diskPut(const std::string& k, const ConvertResult& r) {
@@ -328,6 +431,8 @@ struct HashCache::Impl {
             std::filesystem::rename(tmp, path, ec);
         if (ec || !f)
             std::filesystem::remove(tmp, ec);
+        else
+            afterDiskWrite();
     }
 };
 HashCache::HashCache(const ConverterConfig& c) : impl_(std::make_unique<Impl>(c)) {}
@@ -386,6 +491,8 @@ void HashCache::PutDependencies(const std::string& k, const std::vector<IncludeR
             std::filesystem::rename(tmp, path, ec);
         if (ec || !f)
             std::filesystem::remove(tmp, ec);
+        else
+            impl_->afterDiskWrite();
     } catch (const std::exception&) {
     }
 }
@@ -411,6 +518,9 @@ bool HashCache::Get(const std::string& k, ConvertResult& r) {
     }
     try {
         if (impl_->diskGet(k, r)) {
+            // Promote to memory so later hits skip the file read and SPIR-V revalidation.
+            impl_->memoryPut(k, r);
+            r.stats.diskCacheHit = true;
             ++impl_->hits;
             return true;
         }
@@ -423,27 +533,7 @@ bool HashCache::Get(const std::string& k, ConvertResult& r) {
 void HashCache::Put(const std::string& k, const ConvertResult& r) {
     if (!r.success)
         return;
-    auto size = resultSize(r) + k.size();
-    const auto index = XXH64(k) % impl_->shardCount;
-    auto& sh = impl_->shards[index];
-    {
-        std::unique_lock lock(sh.mutex);
-        const auto maxEntries = impl_->config.memoryCacheEntries / impl_->shardCount +
-                                (index < impl_->config.memoryCacheEntries % impl_->shardCount ? 1 : 0),
-                   maxBytes = impl_->config.memoryCacheBytes / impl_->shardCount +
-                              (index < impl_->config.memoryCacheBytes % impl_->shardCount ? 1 : 0);
-        if (maxEntries && size <= maxBytes && !sh.map.contains(k)) {
-            sh.lru.push_front({k, r, size});
-            sh.map.emplace(k, sh.lru.begin());
-            sh.bytes += size;
-            while (sh.map.size() > maxEntries || sh.bytes > maxBytes) {
-                auto& b = sh.lru.back();
-                sh.bytes -= b.size;
-                sh.map.erase(b.key);
-                sh.lru.pop_back();
-            }
-        }
-    }
+    impl_->memoryPut(k, r);
     try {
         impl_->diskPut(k, r);
     } catch (const std::exception&) {

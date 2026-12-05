@@ -40,6 +40,35 @@ std::string quote(std::string_view s) {
     }
     return r + '"';
 }
+// Numeric enum values stay for compatibility; the *Name fields are self-describing.
+std::string_view kindName(ResourceKind kind) {
+    switch (kind) {
+    case ResourceKind::UniformBuffer:
+        return "uniformBuffer";
+    case ResourceKind::StorageBuffer:
+        return "storageBuffer";
+    case ResourceKind::SampledImage:
+        return "sampledImage";
+    case ResourceKind::SeparateImage:
+        return "separateImage";
+    case ResourceKind::Sampler:
+        return "sampler";
+    case ResourceKind::StorageImage:
+        return "storageImage";
+    case ResourceKind::PushConstant:
+        return "pushConstant";
+    case ResourceKind::SubpassInput:
+        return "subpassInput";
+    case ResourceKind::AccelerationStructure:
+        return "accelerationStructure";
+    }
+    return "unknown";
+}
+std::string_view matrixLayoutName(MatrixLayout layout) {
+    return layout == MatrixLayout::RowMajor      ? "rowMajor"
+           : layout == MatrixLayout::ColumnMajor ? "columnMajor"
+                                                 : "auto";
+}
 void typeJson(std::ostream& out, const TypeDescription& t) {
     out << "{\"scalarType\":" << quote(t.scalarType) << ",\"bitWidth\":" << t.bitWidth
         << ",\"vectorSize\":" << t.vectorSize << ",\"columns\":" << t.columns << ",\"arrayDimensions\":[";
@@ -61,7 +90,8 @@ void memberJson(std::ostream& out, const std::vector<BufferMember>& members) {
         first = false;
         out << "{\"name\":" << quote(m.name) << ",\"offset\":" << m.offset << ",\"size\":" << m.size
             << ",\"arrayStride\":" << m.arrayStride << ",\"matrixStride\":" << m.matrixStride
-            << ",\"matrixLayout\":" << int(m.matrixLayout) << ",\"type\":";
+            << ",\"matrixLayout\":" << int(m.matrixLayout)
+            << ",\"matrixLayoutName\":" << quote(matrixLayoutName(m.matrixLayout)) << ",\"type\":";
         typeJson(out, m.type);
         out << ",\"members\":";
         memberJson(out, m.members);
@@ -138,9 +168,10 @@ std::string ShaderReflection::ToJson() const {
             s << ',';
         first = false;
         s << "{\"name\":" << quote(r.name) << ",\"instanceName\":" << quote(r.instanceName)
-          << ",\"kind\":" << int(r.kind) << ",\"set\":" << r.descriptorSet << ",\"binding\":" << r.binding
-          << ",\"count\":" << r.count << ",\"byteSize\":" << r.byteSize
-          << ",\"readOnly\":" << (r.readOnly ? "true" : "false") << ",\"type\":";
+          << ",\"kind\":" << int(r.kind) << ",\"kindName\":" << quote(kindName(r.kind))
+          << ",\"set\":" << r.descriptorSet << ",\"binding\":" << r.binding << ",\"count\":" << r.count
+          << ",\"byteSize\":" << r.byteSize << ",\"readOnly\":" << (r.readOnly ? "true" : "false")
+          << ",\"type\":";
         typeJson(s, r.type);
         s << ",\"members\":";
         memberJson(s, r.members);
@@ -394,8 +425,8 @@ bool BuildReflection(const Words& words, ShaderReflection& reflection, std::vect
         }
         c.set_entry_point(selected->name, selected->execution_model);
         const auto resources = c.get_shader_resources(c.get_active_interface_variables());
-        for (const auto& e : std::span(&*selected, 1)) {
-            c.set_entry_point(e.name, e.execution_model);
+        {
+            const auto& e = *selected;
             EntryPoint ep{e.name, stage(e.execution_model), {1, 1, 1}, {}};
             if (ep.stage == ShaderStage::Compute || ep.stage == ShaderStage::Mesh ||
                 ep.stage == ShaderStage::Task)

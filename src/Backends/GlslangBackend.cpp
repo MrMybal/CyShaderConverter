@@ -65,9 +65,21 @@ class Includer final : public glslang::TShader::Includer {
         bool ownsActive;
     };
     IncludeResult* resolve(const char* n, const char* parent, std::size_t depth, bool local) {
-        auto file = bundle_.includes
-                        ? bundle_.includes->Resolve(n, parent, !local, static_cast<std::uint32_t>(depth))
-                        : std::optional<CyShaderConverter::IncludeResult>{};
+        // Exceptions must never unwind through glslang's preprocessor: record the failure and
+        // report it as an include error; CompileGlslang turns it into a diagnostic.
+        std::optional<CyShaderConverter::IncludeResult> file;
+        try {
+            if (bundle_.includes)
+                file = bundle_.includes->Resolve(n, parent, !local, static_cast<std::uint32_t>(depth));
+        } catch (const std::exception& e) {
+            if (bundle_.includes && bundle_.includes->Failure().empty())
+                bundle_.includes->Failure(e.what());
+            return nullptr;
+        } catch (...) {
+            if (bundle_.includes && bundle_.includes->Failure().empty())
+                bundle_.includes->Failure("Include resolver failed");
+            return nullptr;
+        }
         if (!file)
             return nullptr;
         const bool inserted = active_.insert(file->canonicalName).second;
@@ -92,6 +104,9 @@ class Includer final : public glslang::TShader::Includer {
         return resolve(n, p, d, false);
     }
     void releaseInclude(IncludeResult* r) override {
+        // glslang also releases the null result of a failed lookup.
+        if (!r)
+            return;
         if (r->userData) {
             auto* d = static_cast<Data*>(r->userData);
             if (d->ownsActive)
@@ -162,6 +177,10 @@ bool CompileGlslang(std::string_view src, const ConvertOptions& o, const SourceB
     bool ok = shader.parse(GetDefaultResources(), 450, false, messages, includer);
     auto first = d.size();
     ParseDiagnostics(shader.getInfoLog(), "glslang", o, d);
+    if (bundle.includes && !bundle.includes->Failure().empty()) {
+        Error(d, bundle.includes->Failure(), "includes", o);
+        return false;
+    }
     if (!ok) {
         if (!hlsl && !validateOpenGl && !relaxedVulkan && o.autoMapOpenGLUniforms &&
             (!bundle.includes || bundle.includes->Failure().empty())) {
@@ -252,8 +271,8 @@ bool CompileGlslang(std::string_view src, const ConvertOptions& o, const SourceB
             while (used.contains(binding))
                 ++binding;
             for (std::size_t offset = 5; offset < words.size(); offset += words[offset] >> 16)
-                if ((words[offset] & 0xffff) == 71 && (words[offset] >> 16) >= 4 &&
-                    words[offset + 1] == liftedId && words[offset + 2] == 33)
+                if ((words[offset] & 0xffff) == spv::OpDecorate && (words[offset] >> 16) >= 4 &&
+                    words[offset + 1] == liftedId && words[offset + 2] == spv::DecorationBinding)
                     words[offset + 3] = binding;
         }
     }

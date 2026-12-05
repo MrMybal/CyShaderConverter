@@ -62,7 +62,24 @@ typedef struct cysc_config {
     uint32_t abi_version;
     size_t cache_entries, cache_bytes;
     const char* disk_cache_path;
+    /* Fields below were appended in 1.2; callers built against 1.1 pass a smaller struct_size
+       and keep the defaults. */
+    size_t disk_cache_bytes; /* 0 = unlimited */
+    size_t max_source_bytes;
+    uint32_t max_include_depth;
+    int confine_includes;
 } cysc_config;
+typedef enum cysc_emission_backend {
+    CYSC_EMISSION_NONE = 0,
+    CYSC_EMISSION_SLANG = 1,
+    CYSC_EMISSION_SPIRV_CROSS = 2,
+    CYSC_EMISSION_SOURCE_MODERNIZER = 3
+} cysc_emission_backend;
+typedef struct cysc_batch_item {
+    const void* source;
+    size_t length;
+    const cysc_options* options; /* NULL selects the defaults of cysc_options_init */
+} cysc_batch_item;
 typedef struct cysc_diagnostic {
     uint32_t severity;
     const char* message;
@@ -86,6 +103,16 @@ CYSHADERCONVERTER_API size_t cysc_result_diagnostic_count(const cysc_result*);
 CYSHADERCONVERTER_API int cysc_result_diagnostic(const cysc_result*, size_t index, cysc_diagnostic*);
 CYSHADERCONVERTER_API double cysc_result_duration_us(const cysc_result*);
 CYSHADERCONVERTER_API int cysc_result_cache_hit(const cysc_result*);
+CYSHADERCONVERTER_API int cysc_result_disk_cache_hit(const cysc_result*);
+CYSHADERCONVERTER_API cysc_emission_backend cysc_result_emission_backend(const cysc_result*);
+/* Converts count items with up to max_threads workers (0 = hardware concurrency). On success
+   returns 1 and stores one result per item in results, each released with cysc_result_free.
+   On an invalid argument returns 0, stores NULL everywhere and sets cysc_last_error. Include
+   callbacks may be invoked concurrently. */
+CYSHADERCONVERTER_API int cysc_convert_batch(cysc_converter*, const cysc_batch_item* items, size_t count,
+                                             uint32_t max_threads, cysc_result** results);
+/* Library version, e.g. "1.2.0". */
+CYSHADERCONVERTER_API const char* cysc_version(void);
 CYSHADERCONVERTER_API uint32_t cysc_backend_mask(void);
 /* Thread-local error, valid until the next C ABI operation on this thread. */
 CYSHADERCONVERTER_API const char* cysc_last_error(void);

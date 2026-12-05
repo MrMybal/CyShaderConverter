@@ -5,14 +5,14 @@ description: Choose language, stage, target profile and verification options.
 section: Guides
 parent: overview
 order: 30
-revision: 1
+revision: 2
 ---
 
 ## Languages and stages {#languages}
 
 `ConvertOptions::sourceLanguage` accepts `Auto`, `Glsl`, `Hlsl`, `Slang` and binary `Spirv`. Set an explicit `targetLanguage`. The three source languages can target each other, themselves or SPIR-V, subject to backend and profile capabilities.
 
-Set `sourceName` for include resolution and diagnostic locations. `entryPoint` defaults to `main`. Stage inference uses names and source attributes; set `stage` explicitly for ambiguous input. Binary SPIR-V is supplied as a byte view whose size is a multiple of four; select an unambiguous entry point.
+Set `sourceName` for include resolution and diagnostic locations. `entryPoint` defaults to `main`. Stage inference uses file extensions (case-insensitive), `[shader("...")]` attributes including the `pixel` alias, and source markers such as mesh/task intrinsics; set `stage` explicitly for ambiguous input. Language detection uses the extension, the SPIR-V magic number, a `#version` directive (GLSL) or Slang-only declarations such as `import`/`module`; anything else is HLSL. Legacy GLSL (`attribute`, `varying`, `gl_FragColor`) and GLSL ES inputs are lifted to desktop GLSL 450. Binary SPIR-V is supplied as a byte view whose size is a multiple of four; select an unambiguous entry point.
 
 ## Target profiles {#profiles}
 

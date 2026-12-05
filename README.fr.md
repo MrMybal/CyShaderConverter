@@ -10,7 +10,7 @@
     </td>
     <td width="300" align="right" valign="top">
       <p><sub>Licence de la bibliothèque</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
-      <p><sub>Version</sub><br><a href="VERSION.fr.md"><strong>1.1.0</strong></a><br><strong>Distribution source</strong></p>
+      <p><sub>Version</sub><br><a href="VERSION.fr.md"><strong>1.2.0</strong></a><br><strong>Distribution source</strong></p>
       <p><sub>Compilation depuis les sources<br>Windows x64 · Linux x64</sub></p>
     </td>
   </tr>
@@ -21,7 +21,7 @@
 
 Bibliothèque standalone C++20 de conversion, validation, optimisation et réflexion de shaders. Intégrez-la dans un renderer, un éditeur ou un pipeline de build, ou utilisez `cyshaderconv` et son ABI C versionnée.
 
-> **Distribution source · 1.1.0**
+> **Distribution source · 1.2.0**
 >
 > Compilez avec des SDK shaders locaux. Aucune release binaire précompilée ni classification de stabilité n’est attribuée ici. Consultez les [notes de version et limites de compatibilité](VERSION.fr.md).
 

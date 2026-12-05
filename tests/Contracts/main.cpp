@@ -324,6 +324,182 @@ void advanced(ShaderConverter& c) {
     require(!c.Convert("#version 460\nvoid main(){gl_Position=vec4(0,0,0,1);gl_PointSize=3;}", o).success,
             "Unrepresentable HLSL point size was silently discarded");
 }
+// Regression coverage for the 1.2.0 audit fixes.
+bool hasError(const ConvertResult& r, std::string_view text) {
+    for (const auto& d : r.diagnostics)
+        if (d.severity == DiagnosticSeverity::Error && d.message.find(text) != std::string::npos)
+            return true;
+    return false;
+}
+void fixes(ShaderConverter& c) {
+    // Language detection: DXR attributes and a `version` identifier are HLSL; extensions ignore case.
+    require(
+        ShaderConverter::DetectLanguage("RaytracingAccelerationStructure s;\n[shader(\"raygeneration\")]\n"
+                                        "void main(){}") == ShaderLanguage::Hlsl,
+        "HLSL [shader] attribute detected as Slang");
+    require(ShaderConverter::DetectLanguage(
+                "cbuffer C{float version;};float4 main():SV_Target{return version;}") == ShaderLanguage::Hlsl,
+            "HLSL `version` identifier detected as GLSL");
+    require(ShaderConverter::DetectLanguage("#version 460\nvoid main(){}") == ShaderLanguage::Glsl,
+            "#version no longer selects GLSL");
+    require(ShaderConverter::DetectLanguage("import common;\nvoid f(){}") == ShaderLanguage::Slang,
+            "import no longer selects Slang");
+    require(ShaderConverter::DetectLanguage("void main(){}", "A.FRAG") == ShaderLanguage::Glsl,
+            "Upper-case extension ignored");
+    require(ShaderConverter::LanguageFromExtension("x.hlsli") == ShaderLanguage::Hlsl &&
+                ShaderConverter::LanguageFromExtension("x.txt") == ShaderLanguage::Auto,
+            "LanguageFromExtension");
+
+    // Stage inference: Slang `pixel` alias and HLSL mesh/task without a shader attribute.
+    auto o = opts(ShaderLanguage::Slang, ShaderLanguage::Spirv, ShaderStage::Auto);
+    auto pixel = c.Convert("[shader(\"pixel\")] float4 main(float4 p:COLOR0):COLOR1{return p;}", o);
+    success(pixel, "[shader(\"pixel\")] stage inference");
+    require(pixel.reflection.entryPoints[0].stage == ShaderStage::Fragment, "pixel is not a fragment stage");
+    o = opts(ShaderLanguage::Hlsl, ShaderLanguage::Spirv, ShaderStage::Auto);
+    o.hlslTarget = HlslShaderModel::SM6_6;
+    o.vulkanVersion = VulkanVersion::V1_3;
+    auto mesh = c.Convert("struct V{float4 p:SV_Position;};[numthreads(1,1,1)][outputtopology(\"triangle\")]"
+                          "void main(out vertices V v[3],out indices uint3 t[1]){SetMeshOutputCounts(3,1);"
+                          "v[0].p=0;v[1].p=0;v[2].p=0;t[0]=uint3(0,1,2);}",
+                          o);
+    success(mesh, "HLSL mesh stage inference");
+    require(mesh.reflection.entryPoints[0].stage == ShaderStage::Mesh, "HLSL mesh inferred as compute");
+
+    // Legacy GLSL lifting: ES profile and gl_FragColor after leading comments.
+    o = opts(ShaderLanguage::Glsl, ShaderLanguage::Spirv, ShaderStage::Fragment);
+    success(c.Convert("#version 300 es\nprecision mediump float;\nout vec4 c;\nvoid main(){c=vec4(1);}\n", o),
+            "GLSL ES 300 input");
+    success(
+        c.Convert("// legacy shader\n/* header */\n#version 120\nvoid main(){gl_FragColor=vec4(1.0);}\n", o),
+        "gl_FragColor after leading comments");
+
+    // Emission statistics follow the backend actually used.
+    o = opts(ShaderLanguage::Hlsl, ShaderLanguage::Slang, ShaderStage::Vertex);
+    o.slangMode = SlangEmissionMode::PreserveSource;
+    o.invertY = true;
+    auto flipped = c.Convert("float4 main(float4 p:POSITION):SV_Position{return p;}", o);
+    success(flipped, "HLSL preserve with invertY");
+    require(flipped.stats.emissionBackend == EmissionBackend::SpirvCross, "Wrong emission backend statistic");
+
+    // Macro definitions cannot inject preprocessor lines.
+    o = opts();
+    o.defines = {{"BAD\n#define X", "1"}};
+    require(hasError(c.Convert(corpus("basic.frag"), o), "Invalid macro name"), "Macro name not validated");
+    o.defines = {{"GOOD", "1\n#error injected"}};
+    require(hasError(c.Convert(corpus("basic.frag"), o), "single line"), "Macro value not validated");
+
+    // OpenGL reflection describes the emitted layout with or without verification.
+    const std::string gl =
+        "#version 460\nlayout(set=1,binding=0) uniform sampler2D a;\nlayout(set=0,binding=0) "
+        "uniform sampler2D b;\nlayout(location=0) out vec4 o;\n"
+        "void main(){o=texture(a,vec2(0))+texture(b,vec2(0));}\n";
+    std::string layouts[2];
+    for (int verify = 0; verify < 2; ++verify) {
+        o = opts(ShaderLanguage::Glsl, ShaderLanguage::Glsl);
+        o.glslTarget = GlslFlavor::OpenGL460;
+        o.verifyOutput = verify != 0;
+        auto r = c.Convert(gl, o);
+        success(r, "OpenGL layout reflection");
+        for (const auto& resource : r.reflection.resources) {
+            require(resource.descriptorSet == 0, "OpenGL reflection kept a descriptor set");
+            layouts[verify] += resource.name + ":" + std::to_string(resource.binding) + ";";
+        }
+    }
+    require(layouts[0] == layouts[1], "OpenGL reflection depends on verifyOutput");
+
+    // Self-describing reflection JSON.
+    auto json =
+        c.Convert(corpus("pbr.frag"), opts(ShaderLanguage::Glsl, ShaderLanguage::Spirv)).reflection.ToJson();
+    require(json.find("\"kindName\":\"") != std::string::npos &&
+                json.find("\"matrixLayoutName\"") != std::string::npos,
+            "Reflection JSON lacks enum names");
+
+    // Confined file-system includes.
+    auto root = std::filesystem::temp_directory_path() / "cysc-confine";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "src");
+    std::filesystem::create_directories(root / "outside");
+    std::ofstream(root / "src" / "local.glsl") << "vec4 local(){return vec4(1);}\n";
+    std::ofstream(root / "outside" / "secret.glsl") << "vec4 secret(){return vec4(2);}\n";
+    const auto confinedSource = [](std::string include) {
+        return "#version 460\n#include \"" + include +
+               "\"\nlayout(location=0) out vec4 c;\nvoid main(){c=vec4(0);}\n";
+    };
+    ConverterConfig confinedConfig;
+    confinedConfig.confineIncludes = true;
+    ShaderConverter confined(confinedConfig);
+    o = opts(ShaderLanguage::Glsl, ShaderLanguage::Spirv);
+    o.sourceName = (root / "src" / "main.frag").generic_string();
+    success(confined.Convert(confinedSource("local.glsl"), o),
+            "Confined include inside the source directory");
+    require(hasError(confined.Convert(confinedSource("../outside/secret.glsl"), o), "confined"),
+            "Relative include escaped the confined directories");
+    require(hasError(confined.Convert(confinedSource((root / "outside" / "secret.glsl").generic_string()), o),
+                     "confined"),
+            "Absolute include escaped the confined directories");
+    o.includePaths = {(root / "outside").generic_string()};
+    success(confined.Convert(confinedSource("secret.glsl"), o), "Include path is an allowed root");
+    o.includePaths.clear();
+    success(c.Convert(confinedSource("../outside/secret.glsl"), o), "Unconfined default behavior");
+    // A missing GLSL include is an error result, never a crash (glslang releases a null result).
+    require(!c.Convert(confinedSource("does_not_exist.glsl"), o).success, "Missing GLSL include accepted");
+
+    // Disk hits are promoted to memory, and the disk cache honors its size limit.
+    auto diskRoot = std::filesystem::temp_directory_path() / "cysc-disk-limit";
+    std::filesystem::remove_all(diskRoot);
+    ConverterConfig diskConfig;
+    diskConfig.diskCachePath = diskRoot.string();
+    diskConfig.diskCacheBytes = 0;
+    std::uintmax_t entrySize = 0;
+    {
+        ShaderConverter writer(diskConfig);
+        o = opts();
+        success(writer.Convert(corpus("basic.frag"), o), "Disk cache write");
+        ShaderConverter reader(diskConfig);
+        auto fromDisk = reader.Convert(corpus("basic.frag"), o);
+        require(fromDisk.stats.diskCacheHit, "Disk cache miss");
+        auto fromMemory = reader.Convert(corpus("basic.frag"), o);
+        require(fromMemory.stats.cacheHit && !fromMemory.stats.diskCacheHit, "Disk hit was not promoted");
+        for (const auto& entry : std::filesystem::directory_iterator(diskRoot))
+            entrySize = std::max(entrySize, entry.file_size());
+    }
+    diskConfig.diskCacheBytes = static_cast<std::size_t>(entrySize * 4);
+    {
+        ShaderConverter limited(diskConfig);
+        for (int i = 0; i < 40; ++i) {
+            o.defines = {{"VARIANT", std::to_string(i)}};
+            success(limited.Convert(corpus("basic.frag"), o), "Disk cache variant");
+        }
+    }
+    std::size_t files = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(diskRoot))
+        files += entry.path().extension() == ".cysc";
+    require(files < 41, "Disk cache limit ignored (" + std::to_string(files) + " entries)");
+
+    // A batch started from an include resolver while a batch runs must not deadlock.
+    struct Reentrant final : IIncludeResolver {
+        const ShaderConverter* converter = nullptr;
+        std::optional<IncludeResult> Resolve(std::string_view, std::string_view, bool) const override {
+            std::vector<BatchItem> inner(2, BatchItem{corpus("basic.frag"), opts()});
+            for (auto& r : converter->ConvertBatch(inner, 2))
+                require(r.success, "Nested batch failed");
+            return IncludeResult{"nested.glsl", "vec4 nested(){return vec4(1);}\n"};
+        }
+    } reentrant;
+    ShaderConverter outer;
+    reentrant.converter = &outer;
+    std::vector<BatchItem> items;
+    for (int i = 0; i < 4; ++i) {
+        auto item = opts(ShaderLanguage::Glsl, ShaderLanguage::Spirv);
+        item.includeResolver = &reentrant;
+        item.defines = {{"ITEM", std::to_string(i)}};
+        items.push_back({"#version 460\n#include \"nested.glsl\"\nlayout(location=0) out vec4 c;\n"
+                         "void main(){c=nested();}\n",
+                         item});
+    }
+    for (auto& r : outer.ConvertBatch(items, 2))
+        success(r, "Outer batch with nested batch");
+}
 } // namespace
 int main(int argc, char** argv) {
     try {
@@ -372,6 +548,8 @@ int main(int argc, char** argv) {
             options(c);
         else if (group == "advanced")
             advanced(c);
+        else if (group == "fixes")
+            fixes(c);
         else
             throw std::runtime_error("Unknown group");
         std::cout << group << " PASS\n";

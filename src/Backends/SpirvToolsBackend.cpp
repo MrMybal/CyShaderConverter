@@ -21,9 +21,22 @@ std::string StripCombinedSamplerAttributes(std::string_view source) {
 #include <spirv_cross/spirv_glsl.hpp>
 #endif
 namespace CyShaderConverter::detail {
+namespace {
+// SPIRV-Tools may reject a pass or a module without emitting a message: never fail silently.
+bool failWith(std::vector<Diagnostic>& d, std::size_t before, const char* message, std::string_view tag,
+              const ConvertOptions& o) {
+    bool reported = false;
+    for (auto i = before; i < d.size(); ++i)
+        reported |= d[i].severity == DiagnosticSeverity::Error;
+    if (!reported)
+        Error(d, message, tag, o);
+    return false;
+}
+} // namespace
 bool ApplySamplerPolicy(Words& words, const ConvertOptions& o, std::vector<Diagnostic>& d) {
     if (o.samplerPolicy == SamplerPolicy::Auto)
         return true;
+    const auto before = d.size();
     auto env = o.vulkanVersion == VulkanVersion::V1_2   ? SPV_ENV_VULKAN_1_2
                : o.vulkanVersion == VulkanVersion::V1_3 ? SPV_ENV_VULKAN_1_3
                                                         : SPV_ENV_VULKAN_1_4;
@@ -47,7 +60,8 @@ bool ApplySamplerPolicy(Words& words, const ConvertOptions& o, std::vector<Diagn
         inliner.RegisterPass(spvtools::CreateAggressiveDCEPass(true));
         Words flattened;
         if (!inliner.Run(words.data(), words.size(), &flattened))
-            return false;
+            return failWith(d, before, "Inlining before combined-sampler pairing failed", "sampler-inline",
+                            o);
         words = std::move(flattened);
         std::vector<std::pair<std::uint32_t, std::uint32_t>> expanded;
         std::string reason;
@@ -65,7 +79,8 @@ bool ApplySamplerPolicy(Words& words, const ConvertOptions& o, std::vector<Diagn
         optimizer.RegisterPass(spvtools::CreateRemoveUnusedInterfaceVariablesPass());
         optimizer.RegisterPass(spvtools::CreateDeadVariableEliminationPass());
         if (!optimizer.RegisterPassFromFlag(("--convert-to-sampled-image=" + pairs).c_str()))
-            return false;
+            return failWith(d, before, "SPIRV-Tools rejected the combined-sampler conversion pass",
+                            "sampler-policy", o);
         optimizer.RegisterPass(spvtools::CreateAggressiveDCEPass(true));
         optimizer.RegisterPass(spvtools::CreateRemoveUnusedInterfaceVariablesPass());
         optimizer.RegisterPass(spvtools::CreateDeadVariableEliminationPass());
@@ -76,7 +91,7 @@ bool ApplySamplerPolicy(Words& words, const ConvertOptions& o, std::vector<Diagn
     }
     Words result;
     if (!optimizer.Run(words.data(), words.size(), &result))
-        return false;
+        return failWith(d, before, "Sampler policy transformation failed", "sampler-policy", o);
     words = std::move(result);
     return true;
 }
@@ -117,6 +132,7 @@ bool RestoreCombinedSamplers(Words& words, std::string_view source, const Conver
     for (const auto& [s, b] : bindings)
         flag += std::to_string(s) + ":" + std::to_string(b) + " ";
     flag.pop_back();
+    const auto before = d.size();
     auto env = o.vulkanVersion == VulkanVersion::V1_2   ? SPV_ENV_VULKAN_1_2
                : o.vulkanVersion == VulkanVersion::V1_3 ? SPV_ENV_VULKAN_1_3
                                                         : SPV_ENV_VULKAN_1_4;
@@ -125,13 +141,14 @@ bool RestoreCombinedSamplers(Words& words, std::string_view source, const Conver
         Error(d, m, "spirv-combine", o);
     });
     if (!optimizer.RegisterPassFromFlag(flag.c_str()))
-        return false;
+        return failWith(d, before, "SPIRV-Tools rejected the combined-sampler restoration pass",
+                        "spirv-combine", o);
     optimizer.RegisterPass(spvtools::CreateAggressiveDCEPass(true));
     optimizer.RegisterPass(spvtools::CreateRemoveUnusedInterfaceVariablesPass());
     optimizer.RegisterPass(spvtools::CreateDeadVariableEliminationPass());
     Words result;
     if (!optimizer.Run(words.data(), words.size(), &result))
-        return false;
+        return failWith(d, before, "Combined-sampler restoration failed", "spirv-combine", o);
     words = std::move(result);
     return true;
 }
@@ -147,10 +164,11 @@ bool ProcessSpirv(Words& words, const ConvertOptions& o, std::string* dis, std::
                      msg, file && *file ? file : o.sourceName, static_cast<std::uint32_t>(pos.line),
                      static_cast<std::uint32_t>(pos.column), "spirv-tools"});
     };
+    const auto before = d.size();
     spvtools::SpirvTools tools(env);
     tools.SetMessageConsumer(consumer);
     if (!tools.Validate(words))
-        return false;
+        return failWith(d, before, "SPIR-V validation failed", "spirv-tools", o);
     if (o.optimization != OptLevel::None || !o.preserveDebugNames) {
         spvtools::Optimizer opt(env);
         opt.SetMessageConsumer(consumer);
@@ -162,14 +180,14 @@ bool ProcessSpirv(Words& words, const ConvertOptions& o, std::string* dis, std::
             opt.RegisterPass(spvtools::CreateStripDebugInfoPass());
         Words optimized;
         if (!opt.Run(words.data(), words.size(), &optimized))
-            return false;
+            return failWith(d, before, "SPIR-V optimization failed", "spirv-tools", o);
         words = std::move(optimized);
         if (!tools.Validate(words))
-            return false;
+            return failWith(d, before, "Optimized SPIR-V failed validation", "spirv-tools", o);
     }
     if (dis && !tools.Disassemble(
                    words, dis, SPV_BINARY_TO_TEXT_OPTION_FRIENDLY_NAMES | SPV_BINARY_TO_TEXT_OPTION_INDENT))
-        return false;
+        return failWith(d, before, "SPIR-V disassembly failed", "spirv-tools", o);
     return true;
 }
 } // namespace CyShaderConverter::detail

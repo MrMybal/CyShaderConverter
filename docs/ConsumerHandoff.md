@@ -1,6 +1,6 @@
 # Consumer integration
 
-CyShaderConverter 1.1.0 provides a C++20 library, the `cyshaderconv` CLI and opaque C ABI v1. The project is MIT licensed, Copyright (c) 2026 MrMybal CyberAlien. Open the bilingual manual at [Documentation/Documentation.html](../Documentation/Documentation.html#/en/overview) with its complete `DocData/` directory.
+CyShaderConverter 1.2.0 provides a C++20 library, the `cyshaderconv` CLI and opaque C ABI v1. The project is MIT licensed, Copyright (c) 2026 MrMybal CyberAlien. Open the bilingual manual at [Documentation/Documentation.html](../Documentation/Documentation.html#/en/overview) with its complete `DocData/` directory.
 
 ## Local SDKs and reproducible dependency sources
 
@@ -73,7 +73,7 @@ Thread-local Slang objects are pooled per converter/thread with bounded retentio
 
 ## ABI and compatibility
 
-Recompile C++ consumers for 1.1.0's expanded reflection structures and use a compatible STL/CRT. Unix shared libraries use SOVERSION 2. C ABI v1 remains opaque: initialize structures with `cysc_options_init`/`cysc_config_init`; free only owned result/converter handles. Getter strings/buffers are borrowed until result destruction. SPIR-V lengths are in uint32 words; source lengths are bytes. A null result is an invocation/ABI/allocation error; shader errors return a result with success false.
+Recompile C++ consumers for 1.2.0's extended `ConverterConfig` and use a compatible STL/CRT. Unix shared libraries use SOVERSION 3. For untrusted shaders, set `ConverterConfig::confineIncludes` (C: `confine_includes`). C ABI v1 remains opaque: initialize structures with `cysc_options_init`/`cysc_config_init`; free only owned result/converter handles. Getter strings/buffers are borrowed until result destruction. SPIR-V lengths are in uint32 words; source lengths are bytes. A null result is an invocation/ABI/allocation error; shader errors return a result with success false.
 
 Profiles must represent the shader. HLSL promotion beyond a requested model is rejected; Mesh/Task and ray stages require the exposed SM6.6 choice. Some integer texture sampling needs SM6.7 and cannot target this API's maximum SM6.6. Source-preserving rewriting and unresolved sampler/array provenance remain conservative explicit failures. Advanced stage combinations and legacy GLSL dialects are not universally covered.
 

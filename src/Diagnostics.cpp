@@ -130,36 +130,65 @@ std::string_view StageName(ShaderStage s) {
         return "unknown";
     }
 }
+std::string LowerExtension(std::string_view filename) {
+    auto ext = std::filesystem::path(filename).extension().string();
+    for (auto& c : ext)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return ext;
+}
+void ValidateDefines(const ConvertOptions& o) {
+    for (const auto& d : o.defines) {
+        const bool identifier =
+            !d.name.empty() && (std::isalpha(static_cast<unsigned char>(d.name[0])) || d.name[0] == '_') &&
+            std::all_of(d.name.begin(), d.name.end(),
+                        [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; });
+        if (!identifier)
+            throw std::runtime_error("Invalid macro name: '" + d.name + "'");
+        if (d.value.find_first_of(std::string_view("\r\n\0", 3)) != std::string::npos)
+            throw std::runtime_error("Macro value of '" + d.name + "' must be a single line");
+    }
+}
 ShaderStage ResolveStage(std::string_view s, const ConvertOptions& o) {
     if (o.stage != ShaderStage::Auto)
         return o.stage;
-    auto path = std::filesystem::path(o.sourceName);
-    if (path.extension() == ".glsl" || path.extension() == ".hlsl" || path.extension() == ".slang")
-        path = path.stem();
-    const auto ext = path.extension().string();
-    if (ext == ".vert")
-        return ShaderStage::Vertex;
-    if (ext == ".frag")
-        return ShaderStage::Fragment;
-    if (ext == ".comp")
-        return ShaderStage::Compute;
-    if (ext == ".geom")
-        return ShaderStage::Geometry;
-    if (ext == ".tesc")
-        return ShaderStage::TessControl;
-    if (ext == ".tese")
-        return ShaderStage::TessEvaluation;
-    for (const auto& [suffix, stage] :
-         std::initializer_list<std::pair<std::string_view, ShaderStage>>{{".mesh", ShaderStage::Mesh},
-                                                                         {".task", ShaderStage::Task},
-                                                                         {".rgen", ShaderStage::RayGen},
-                                                                         {".rint", ShaderStage::Intersection},
-                                                                         {".rahit", ShaderStage::AnyHit},
-                                                                         {".rchit", ShaderStage::ClosestHit},
-                                                                         {".rmiss", ShaderStage::Miss},
-                                                                         {".rcall", ShaderStage::Callable}})
+    auto ext = LowerExtension(o.sourceName);
+    if (ext == ".glsl" || ext == ".hlsl" || ext == ".slang")
+        ext = LowerExtension(std::filesystem::path(o.sourceName).stem().string());
+    for (const auto& [suffix, stage] : std::initializer_list<std::pair<std::string_view, ShaderStage>>{
+             {".vert", ShaderStage::Vertex},
+             {".frag", ShaderStage::Fragment},
+             {".comp", ShaderStage::Compute},
+             {".geom", ShaderStage::Geometry},
+             {".tesc", ShaderStage::TessControl},
+             {".tese", ShaderStage::TessEvaluation},
+             {".mesh", ShaderStage::Mesh},
+             {".task", ShaderStage::Task},
+             {".rgen", ShaderStage::RayGen},
+             {".rint", ShaderStage::Intersection},
+             {".rahit", ShaderStage::AnyHit},
+             {".rchit", ShaderStage::ClosestHit},
+             {".rmiss", ShaderStage::Miss},
+             {".rcall", ShaderStage::Callable}})
         if (ext == suffix)
             return stage;
+    // Every stage name accepted by Slang/HLSL `[shader("...")]`, including aliases.
+    static const std::initializer_list<std::pair<std::string_view, ShaderStage>> attributeNames = {
+        {"\"vertex\"", ShaderStage::Vertex},
+        {"\"fragment\"", ShaderStage::Fragment},
+        {"\"pixel\"", ShaderStage::Fragment},
+        {"\"compute\"", ShaderStage::Compute},
+        {"\"geometry\"", ShaderStage::Geometry},
+        {"\"hull\"", ShaderStage::TessControl},
+        {"\"domain\"", ShaderStage::TessEvaluation},
+        {"\"mesh\"", ShaderStage::Mesh},
+        {"\"amplification\"", ShaderStage::Task},
+        {"\"task\"", ShaderStage::Task},
+        {"\"raygeneration\"", ShaderStage::RayGen},
+        {"\"intersection\"", ShaderStage::Intersection},
+        {"\"anyhit\"", ShaderStage::AnyHit},
+        {"\"closesthit\"", ShaderStage::ClosestHit},
+        {"\"miss\"", ShaderStage::Miss},
+        {"\"callable\"", ShaderStage::Callable}};
     auto ts = Tokens(s);
     // Attribute order must not turn a mesh/task entry with numthreads into compute.
     // In a multi-entry module only attributes on the requested definition apply.
@@ -174,22 +203,31 @@ ShaderStage ResolveStage(std::string_view s, const ConvertOptions& o) {
                 selected |= word == o.entryPoint && ts[j + 1].Text(s) == "(";
             }
             if (selected)
-                for (int j = 1; j <= static_cast<int>(ShaderStage::Callable); ++j)
-                    if (name == '"' + std::string(StageName(static_cast<ShaderStage>(j))) + '"')
-                        return static_cast<ShaderStage>(j);
+                for (const auto& [quoted, stage] : attributeNames)
+                    if (name == quoted)
+                        return stage;
         }
-    bool vertex = false;
+    // Mesh/task shaders also declare numthreads/local_size: recognize them first.
+    bool vertex = false, compute = false, geometry = false;
     for (std::size_t i = 0; i < ts.size(); ++i) {
         auto t = ts[i].Text(s);
+        if (t == "outputtopology" || t == "SetMeshOutputCounts" || t == "SetMeshOutputsEXT")
+            return ShaderStage::Mesh;
+        if (t == "DispatchMesh" || t == "EmitMeshTasksEXT")
+            return ShaderStage::Task;
         if (t == "numthreads" || t == "local_size_x")
-            return ShaderStage::Compute;
+            compute = true;
         if (t == "maxvertexcount")
-            return ShaderStage::Geometry;
+            geometry = true;
         if (t == "gl_Position" || t == "SV_Position")
             vertex = true;
-        if (t == "SV_Target" || t == "SV_Target0" || t == "gl_FragCoord")
+        if (!compute && !geometry && (t == "SV_Target" || t == "SV_Target0" || t == "gl_FragCoord"))
             return ShaderStage::Fragment;
     }
+    if (compute)
+        return ShaderStage::Compute;
+    if (geometry)
+        return ShaderStage::Geometry;
     return vertex ? ShaderStage::Vertex : ShaderStage::Auto;
 }
 } // namespace CyShaderConverter::detail

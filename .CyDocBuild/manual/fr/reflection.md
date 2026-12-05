@@ -5,7 +5,7 @@ description: Construire les layouts de descripteurs et examiner buffers, images 
 section: Référence
 parent: conversion
 order: 40
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Réfléchir l’interface sélectionnée {#interface}
@@ -32,8 +32,10 @@ if (reflected.success) {
 
 `InterfaceEquivalent` ignore les noms de debug et la représentation physique des builtins en comparant l’interface active unifiée, dont images, décorations IO, modes d’exécution et layouts de buffers. Un cas précis de compatibilité stockage scalaire/byte-address est normalisé pour l’abaissement HLSL. Cette comparaison porte sur les layouts et interfaces, pas sur les valeurs calculées ou les effets de bord.
 
+`ToJson` écrit les enums numériques pour la compatibilité, ainsi que les champs explicites `kindName` (ressources) et `matrixLayoutName` (membres).
+
 ## Construire le layout de l’application {#mapping}
 
-Utilisez les bindings retournés après un changement de politique des samplers. Avec la vérification activée, la réflexion OpenGL décrit l’interface cible remappée : sets aplatis et push constants transformés en uniforms/blocs représentables. Cette interface peut différer du layout Vulkan d’origine. Sans vérification, la réflexion reste celle du source canonique et ne certifie pas le remappage textuel.
+Utilisez les bindings retournés après un changement de politique des samplers. La réflexion OpenGL décrit l’interface cible remappée, avec ou sans vérification : sets aplatis et push constants transformés en uniforms/blocs représentables. Cette interface peut différer du layout Vulkan d’origine. Si le texte émis ne peut pas être recompilé alors que la vérification est désactivée, un avertissement indique que la réflexion conserve les bindings Vulkan canoniques.
 
 Les registres physiques D3D du HLSL SM5.0 peuvent différer des attributs Vulkan canoniques. Cette API réfléchit le SPIR-V ; elle ne réfléchit pas les allocations de registres DXIL/DXBC.
